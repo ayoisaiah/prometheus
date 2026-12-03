@@ -1,5 +1,5 @@
 import { FC, useEffect, useMemo, useRef } from "react";
-import { RangeSamples } from "../../api/responseTypes/query";
+import { ExemplarSeries, RangeSamples } from "../../api/responseTypes/query";
 import classes from "./Graph.module.css";
 import { GraphDisplayMode } from "../../state/queryPageSlice";
 import uPlot from "uplot";
@@ -10,6 +10,7 @@ import "uplot/dist/uPlot.min.css";
 import "./uplot.css";
 import { getUPlotData, getUPlotOptions } from "./uPlotChartHelpers";
 import { setStackedOpts } from "./uPlotStackHelpers";
+import { createExemplarLayer, flattenExemplars } from "./uPlotExemplarHelpers";
 
 export interface UPlotChartRange {
   startTime: number;
@@ -21,7 +22,8 @@ export interface UPlotChartProps {
   data: RangeSamples[];
   range: UPlotChartRange;
   width: number;
-  showExemplars: boolean;
+  // Exemplars to draw on top of the series, or null to not show exemplars.
+  exemplars: ExemplarSeries[] | null;
   displayMode: GraphDisplayMode;
   yAxisMin: number | null;
   onSelectRange: (start: number, end: number) => void;
@@ -33,6 +35,7 @@ const UPlotChart: FC<UPlotChartProps> = ({
   data,
   range: { startTime, endTime, resolution },
   width,
+  exemplars,
   displayMode,
   yAxisMin,
   onSelectRange,
@@ -53,6 +56,9 @@ const UPlotChart: FC<UPlotChartProps> = ({
       resolution,
     );
 
+    const exemplarLayer = createExemplarLayer(
+      flattenExemplars(exemplars ?? []),
+    );
     const opts = getUPlotOptions(
       seriesData,
       width,
@@ -61,13 +67,18 @@ const UPlotChart: FC<UPlotChartProps> = ({
       yAxisMin,
       theme === "light",
       onSelectRange,
+      exemplarLayer,
     );
 
     return {
       options: opts,
       data:
         displayMode === GraphDisplayMode.Stacked
-          ? setStackedOpts(opts, seriesData).data
+          ? setStackedOpts(
+              opts,
+              seriesData,
+              exemplarLayer.valueRange?.[1] ?? null,
+            ).data
           : seriesData,
     };
   }, [
@@ -81,6 +92,7 @@ const UPlotChart: FC<UPlotChartProps> = ({
     theme,
     onSelectRange,
     yAxisMin,
+    exemplars,
   ]);
 
   useEffect(() => {

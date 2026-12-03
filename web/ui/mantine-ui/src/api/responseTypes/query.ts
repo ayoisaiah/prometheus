@@ -56,3 +56,18 @@ export type RangeQueryResult = {
   result: RangeSamples[];
   stats?: QueryStats;
 };
+
+export interface Exemplar {
+  labels: Metric;
+  value: string;
+  timestamp: number;
+}
+
+export interface ExemplarSeries {
+  seriesLabels: Metric;
+  exemplars: Exemplar[];
+}
+
+// Result type for /api/v1/query_exemplars endpoint.
+// See: https://prometheus.io/docs/prometheus/latest/querying/api/#querying-exemplars
+export type ExemplarQueryResult = ExemplarSeries[];

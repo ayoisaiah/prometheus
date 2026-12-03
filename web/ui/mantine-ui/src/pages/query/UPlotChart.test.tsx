@@ -8,6 +8,7 @@ import { computePosition } from "@floating-ui/dom";
 import UPlotChart, { UPlotChartProps } from "./UPlotChart";
 import { getUPlotOptions } from "./uPlotChartHelpers";
 import { setStackedOpts } from "./uPlotStackHelpers";
+import { createExemplarLayer, flattenExemplars } from "./uPlotExemplarHelpers";
 import { GraphDisplayMode } from "../../state/queryPageSlice";
 
 const { charts, settings } = vi.hoisted(() => ({
@@ -27,12 +28,17 @@ vi.mock("@mantine/core", async (original) => ({
   ),
 }));
 vi.mock("uplot", () => ({
-  default: vi.fn(function (options: uPlot.Options, data: uPlot.AlignedData) {
-    expect(options.series).toHaveLength(data.length);
-    const chart = { options, data, destroy: vi.fn() };
-    charts.push(chart);
-    return chart;
-  }),
+  default: Object.assign(
+    vi.fn(function (options: uPlot.Options, data: uPlot.AlignedData) {
+      expect(options.series).toHaveLength(data.length);
+      const chart = { options, data, destroy: vi.fn() };
+      charts.push(chart);
+      return chart;
+    }),
+    // Return the data range without padding, so that tests can check which
+    // values the Y axis range is computed from.
+    { rangeNum: (min: number, max: number) => [min, max] },
+  ),
 }));
 vi.mock("@floating-ui/dom", async (original) => ({
   ...(await original<typeof import("@floating-ui/dom")>()),
@@ -59,7 +65,7 @@ const props: UPlotChartProps = {
   ],
   range: { startTime: 0, endTime: 10, resolution: 10 },
   width: 800,
-  showExemplars: false,
+  exemplars: null,
   displayMode: GraphDisplayMode.Lines,
   yAxisMin: null,
   onSelectRange: vi.fn(),
@@ -300,5 +306,145 @@ describe("uPlot lifecycle", () => {
     expect(document.querySelectorAll(".u-tooltip")).toHaveLength(1);
     runHook(hooks.destroy, second);
     expect(document.querySelectorAll(".u-tooltip")).toHaveLength(0);
+  });
+});
+
+describe("exemplars", () => {
+  const series = [
+    ...props.data,
+    {
+      metric: { job: "second" },
+      values: [
+        [0, "3"],
+        [10, "4"],
+      ] as [number, string][],
+    },
+  ];
+  const exemplars = flattenExemplars([
+    {
+      seriesLabels: { __name__: "up", instance: "a" },
+      exemplars: [
+        { labels: { trace_id: "abc123" }, value: "0.5", timestamp: 5 },
+        // Exemplars that can't be graphed are dropped.
+        { labels: { trace_id: "inf" }, value: "+Inf", timestamp: 5 },
+      ],
+    },
+    {
+      seriesLabels: { job: "second", instance: "b" },
+      exemplars: [
+        { labels: { trace_id: "def456" }, value: "20", timestamp: 5 },
+      ],
+    },
+  ]);
+  const getOptions = (yAxisMin: number | null = null) =>
+    getUPlotOptions(
+      [
+        [0, 10],
+        [1, 2],
+        [3, 4],
+      ],
+      800,
+      series,
+      false,
+      yAxisMin,
+      true,
+      vi.fn(),
+      createExemplarLayer(exemplars),
+    );
+
+  it("extends the Y axis to include exemplars in all display modes", () => {
+    const chart = {} as uPlot;
+    expect(getOptions().scales!.y.range).toBeTypeOf("function");
+    const yRange = (options: uPlot.Options, min: number, max: number) =>
+      (options.scales!.y.range as uPlot.Range.Function)(chart, min, max, "y");
+
+    expect(yRange(getOptions(), 1, 4)).toEqual([0.5, 20]);
+    expect(yRange(getOptions(), 0, 30)).toEqual([0, 30]);
+    expect(yRange(getOptions(0), 1, 4)).toEqual([0, 20]);
+    const stacked = getOptions();
+    setStackedOpts(stacked, [[0], [1], [3]], 20);
+    expect(yRange(stacked, 0, 4)).toEqual([0, 20]);
+
+    // Charts without exemplars keep uPlot's default Y axis range.
+    expect(
+      getUPlotOptions([[0], [1]], 800, props.data, false, null, true, vi.fn())
+        .scales,
+    ).toBeUndefined();
+  });
+
+  it("draws exemplars of shown series and shows their labels on hover", () => {
+    const options = getOptions();
+    const ctx = Object.fromEntries(
+      [
+        "save",
+        "restore",
+        "beginPath",
+        "rect",
+        "clip",
+        "moveTo",
+        "lineTo",
+        "closePath",
+        "fill",
+        "stroke",
+      ].map((method) => [method, vi.fn()]),
+    );
+    const chart = {
+      ctx,
+      bbox: { left: 0, top: 0, width: 100, height: 100 },
+      over: document.createElement("div"),
+      // The X axis maps timestamp 5 to 50px, the Y axis maps value 0.5 to 1px
+      // and value 20 to 40px.
+      valToPos: (val: number, scale: string) =>
+        scale === "x" ? val * 10 : val * 2,
+      cursor: { left: 50, top: 2, idx: 0 },
+      data: [
+        [0, 10],
+        [1, 2],
+        [3, 4],
+      ],
+      // uPlot turns the stroke option into a function.
+      series: options.series.map((s) => ({
+        ...s,
+        show: true,
+        stroke: () => s.stroke,
+      })),
+    } as unknown as uPlot;
+    const draw = () => runHook(options.hooks!.draw, chart);
+    const tooltip = options.plugins![0].hooks!;
+    runHook(tooltip.init, chart, options, chart.data);
+    const overlay = document.querySelector<HTMLDivElement>(".u-tooltip")!;
+
+    draw();
+    expect(ctx.fill).toHaveBeenCalledTimes(2);
+    expect(ctx.clip).toHaveBeenCalledTimes(1);
+
+    // Hovering an exemplar shows its labels and those of its series.
+    runHook(tooltip.setSeries, chart, 2, {});
+    runHook(tooltip.setCursor, chart);
+    expect(overlay.textContent).toContain("trace_id: abc123");
+    expect(overlay.textContent).toContain("Associated series:");
+    expect(overlay.textContent).toContain("instance: a");
+
+    // Away from exemplars, the focused series is shown instead.
+    chart.cursor.top = 90;
+    runHook(tooltip.setCursor, chart);
+    expect(overlay.textContent).not.toContain("trace_id");
+    expect(overlay.textContent).toContain("job: second");
+
+    // Hiding a series in the legend hides the exemplars that don't belong to
+    // any shown series.
+    chart.series[2].show = false;
+    ctx.fill.mockClear();
+    draw();
+    expect(ctx.fill).toHaveBeenCalledTimes(1);
+    chart.cursor.top = 40;
+    runHook(tooltip.setCursor, chart);
+    expect(overlay.textContent).not.toContain("def456");
+    chart.series[2].show = true;
+    draw();
+    runHook(tooltip.setCursor, chart);
+    expect(overlay.textContent).toContain("trace_id: def456");
+
+    runHook(tooltip.destroy, chart);
   });
 });

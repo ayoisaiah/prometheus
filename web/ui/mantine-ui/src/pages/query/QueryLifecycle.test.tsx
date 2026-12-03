@@ -55,8 +55,10 @@ vi.mock("./DataTable", () => ({
   ),
 }));
 vi.mock("./UPlotChart", () => ({
-  default: ({ range, data }: UPlotChartProps) => (
-    <output data-testid="chart">{JSON.stringify({ range, data })}</output>
+  default: ({ range, data, exemplars }: UPlotChartProps) => (
+    <output data-testid="chart">
+      {JSON.stringify({ range, data, exemplars })}
+    </output>
   ),
 }));
 
@@ -194,6 +196,55 @@ describe("graph query executions", () => {
     await waitFor(() => expect(chartRange().endTime).toBe(500));
     await reply(0);
     expect(chartRange().endTime).toBe(500);
+  });
+});
+
+describe("graph exemplar queries", () => {
+  const exemplars = [
+    {
+      seriesLabels: { __name__: "up", instance: "a" },
+      exemplars: [{ labels: { trace_id: "abc" }, value: "1", timestamp: 95 }],
+    },
+  ];
+  async function replyExemplars(index: number, body: object) {
+    await act(async () =>
+      pending[index].resolve({ ok: true, json: async () => body }),
+    );
+  }
+  function chartExemplars() {
+    return JSON.parse(screen.getByTestId("chart").textContent!).exemplars;
+  }
+
+  it("queries exemplars for the graphed range and keeps the graph when they fail", async () => {
+    const { rerender } = render(<Graph {...graphProps} showExemplars />, {
+      wrapper,
+    });
+    expect(pending).toHaveLength(2);
+    const [rangeURL, exemplarURL] = pending.map(
+      ({ url }) => new URL(url, "http://localhost"),
+    );
+    expect(exemplarURL.pathname).toBe("/prometheus/api/v1/query_exemplars");
+    expect(Object.fromEntries(exemplarURL.searchParams)).toEqual({
+      query: "up",
+      start: rangeURL.searchParams.get("start"),
+      end: rangeURL.searchParams.get("end"),
+    });
+    await reply(0);
+    await waitFor(() => expect(chartExemplars()).toBeNull());
+    await replyExemplars(1, { status: "success", data: exemplars });
+    await waitFor(() => expect(chartExemplars()).toEqual(exemplars));
+
+    rerender(<Graph {...graphProps} showExemplars={false} />);
+    expect(chartExemplars()).toBeNull();
+    expect(pending).toHaveLength(2);
+
+    rerender(<Graph {...graphProps} showExemplars retriggerIdx={1} />);
+    expect(pending).toHaveLength(4);
+    await reply(2);
+    await replyExemplars(3, { status: "error", error: "exemplars failed" });
+    await screen.findByText("exemplars failed");
+    expect(screen.getByText("Error querying exemplars")).toBeDefined();
+    expect(screen.getByTestId("chart")).toBeDefined();
   });
 });
 

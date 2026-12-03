@@ -1,7 +1,10 @@
 import { FC, useId } from "react";
 import { Alert, Skeleton, Box, LoadingOverlay, Stack } from "@mantine/core";
 import { IconAlertTriangle, IconInfoCircle } from "@tabler/icons-react";
-import { RangeQueryResult } from "../../api/responseTypes/query";
+import {
+  ExemplarQueryResult,
+  RangeQueryResult,
+} from "../../api/responseTypes/query";
 import { SuccessAPIResponse, useAPIQuery } from "../../api/api";
 import classes from "./Graph.module.css";
 import {
@@ -105,6 +108,32 @@ const Graph: FC<GraphProps> = ({
     }),
   });
 
+  // Exemplars are queried for the same time range as the series, but
+  // independently of them, so that a failing exemplar query doesn't prevent
+  // the graph from being shown.
+  const { data: exemplarResponse, error: exemplarError } =
+    useAPIQuery<ExemplarQueryResult>({
+      key: [
+        useId(),
+        "/query_exemplars",
+        effectiveExpr,
+        endTime,
+        range,
+        retriggerIdx,
+      ],
+      path: "/query_exemplars",
+      params: (requestTimeMs) => {
+        const end = (endTime ?? requestTimeMs) / 1000;
+        return {
+          query: effectiveExpr,
+          start: (end - range / 1000).toString(),
+          end: end.toString(),
+        };
+      },
+      enabled: showExemplars && effectiveExpr !== "",
+      keepPreviousData: true,
+    });
+
   // Helper function to render warnings.
   const renderAlerts = (warnings?: string[], infos?: string[]) => {
     return (
@@ -190,6 +219,15 @@ const Graph: FC<GraphProps> = ({
         </Alert>
       )}
       {renderAlerts(dataAndRange.data.warnings, dataAndRange.data.infos)}
+      {showExemplars && exemplarError && (
+        <Alert
+          color="red"
+          title="Error querying exemplars"
+          icon={<IconAlertTriangle />}
+        >
+          {exemplarError.message}
+        </Alert>
+      )}
       <Box pos="relative" ref={ref} className={classes.chartWrapper}>
         <LoadingOverlay
           visible={isFetching}
@@ -206,7 +244,9 @@ const Graph: FC<GraphProps> = ({
           data={dataAndRange.data.data.result}
           range={dataAndRange.range}
           width={width}
-          showExemplars={showExemplars}
+          exemplars={
+            showExemplars && exemplarResponse ? exemplarResponse.data : null
+          }
           displayMode={displayMode}
           yAxisMin={yAxisMin}
           onSelectRange={onSelectRange}

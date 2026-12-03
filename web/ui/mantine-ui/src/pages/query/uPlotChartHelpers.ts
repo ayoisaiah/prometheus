@@ -4,6 +4,12 @@ import { formatTimestamp } from "../../lib/formatTime";
 import { getSeriesColor } from "./colorPool";
 import { computePosition, shift, flip, offset } from "@floating-ui/dom";
 import uPlot, { AlignedData, Series } from "uplot";
+import {
+  createExemplarLayer,
+  ExemplarLayer,
+  ExemplarPoint,
+  exemplarStroke,
+} from "./uPlotExemplarHelpers";
 
 const formatYAxisTickValue = (y: number | null, precision = 2): string => {
   if (y === null) {
@@ -110,7 +116,27 @@ const formatLabels = (labels: { [key: string]: string }): string => `
                 .join("")}
             </div>`;
 
-const tooltipPlugin = (useLocalTime: boolean, data: AlignedData) => {
+const formatExemplarTooltip = (
+  exemplar: ExemplarPoint,
+  useLocalTime: boolean,
+): string =>
+  `
+            <div class="date">${formatTimestamp(exemplar.timestamp, useLocalTime)}</div>
+            <div class="series-value">
+              <span class="detail-swatch" style="background-color: ${exemplarStroke}"></span>
+              <span>${exemplar.labels.__name__ ? escapeHTML(exemplar.labels.__name__) : "value"}: <strong>${exemplar.value}</strong></span>
+            </div>
+            <div class="series-label">Exemplar:</div>
+            ${formatLabels(exemplar.labels)}
+            <div class="series-label">Associated series:</div>
+            ${formatLabels(exemplar.seriesLabels)}
+          `.trimEnd();
+
+const tooltipPlugin = (
+  useLocalTime: boolean,
+  data: AlignedData,
+  exemplarLayer: ExemplarLayer,
+) => {
   const instances = new WeakMap<
     uPlot,
     {
@@ -164,35 +190,35 @@ const tooltipPlugin = (useLocalTime: boolean, data: AlignedData) => {
         const { left, top, idx } = u.cursor;
 
         if (
-          idx === null ||
-          idx === undefined ||
           left === null ||
           left === undefined ||
           top === null ||
-          top === undefined ||
-          selectedSeriesIdx === null
+          top === undefined
         ) {
           return;
         }
 
-        const ts = u.data[0][idx];
-        const value = data[selectedSeriesIdx][idx];
-        const series = u.series[selectedSeriesIdx];
-        // @ts-expect-error - uPlot doesn't have a field for labels, but we just attach some anyway.
-        const labels = series.labels;
-        if (typeof series.stroke !== "function") {
-          throw new Error("series.stroke is not a function");
-        }
-        const color = series.stroke(u, selectedSeriesIdx);
+        // An exemplar under the cursor takes precedence over the series
+        // that is closest to the cursor.
+        const exemplar = exemplarLayer.find(u, left, top);
+        if (exemplar !== null) {
+          overlay.innerHTML = formatExemplarTooltip(exemplar, useLocalTime);
+        } else {
+          if (idx === null || idx === undefined || selectedSeriesIdx === null) {
+            return;
+          }
 
-        // Get the bounding rect fresh on every cursor move to account for
-        // page scrolling, which would otherwise cause a growing Y offset
-        // for charts further down the page.
-        const bbox = u.over.getBoundingClientRect();
-        const x = left + bbox.left;
-        const y = top + bbox.top;
+          const ts = u.data[0][idx];
+          const value = data[selectedSeriesIdx][idx];
+          const series = u.series[selectedSeriesIdx];
+          // @ts-expect-error - uPlot doesn't have a field for labels, but we just attach some anyway.
+          const labels = series.labels;
+          if (typeof series.stroke !== "function") {
+            throw new Error("series.stroke is not a function");
+          }
+          const color = series.stroke(u, selectedSeriesIdx);
 
-        overlay.innerHTML = `
+          overlay.innerHTML = `
             <div class="date">${formatTimestamp(ts, useLocalTime)}</div>
             <div class="series-value">
               <span class="detail-swatch" style="background-color: ${color}"></span>
@@ -200,6 +226,14 @@ const tooltipPlugin = (useLocalTime: boolean, data: AlignedData) => {
             </div>
             ${formatLabels(labels)}
           `.trimEnd();
+        }
+
+        // Get the bounding rect fresh on every cursor move to account for
+        // page scrolling, which would otherwise cause a growing Y offset
+        // for charts further down the page.
+        const bbox = u.over.getBoundingClientRect();
+        const x = left + bbox.left;
+        const y = top + bbox.top;
 
         const virtualEl = {
           getBoundingClientRect() {
@@ -332,6 +366,7 @@ export const getUPlotOptions = (
   yAxisMin: number | null,
   light: boolean,
   onSelectRange: (_start: number, _end: number) => void,
+  exemplarLayer: ExemplarLayer = createExemplarLayer([]),
 ): uPlot.Options => ({
   width: width - 30,
   height: 550,
@@ -350,7 +385,7 @@ export const getUPlotOptions = (
   tzDate: useLocalTime
     ? undefined
     : (ts) => uPlot.tzDate(new Date(ts * 1e3), "Etc/UTC"),
-  plugins: [tooltipPlugin(useLocalTime, data)],
+  plugins: [tooltipPlugin(useLocalTime, data, exemplarLayer)],
   legend: {
     show: true,
     live: false,
@@ -372,12 +407,25 @@ export const getUPlotOptions = (
     alpha: 1,
   },
   scales:
-    yAxisMin !== null
+    yAxisMin !== null || exemplarLayer.valueRange !== null
       ? {
           y: {
-            range: (_u, _min, max) => {
-              const minMax = uPlot.rangeNum(yAxisMin, max, 0.1, true);
-              return [yAxisMin, minMax[1]];
+            // Extend the Y axis to include exemplars, which may lie outside
+            // the range of the graphed series.
+            range: (_u, min, max) => {
+              const exemplarRange = exemplarLayer.valueRange;
+              if (exemplarRange !== null) {
+                min =
+                  min === null
+                    ? exemplarRange[0]
+                    : Math.min(min, exemplarRange[0]);
+                max =
+                  max === null
+                    ? exemplarRange[1]
+                    : Math.max(max, exemplarRange[1]);
+              }
+              const minMax = uPlot.rangeNum(yAxisMin ?? min, max, 0.1, true);
+              return [yAxisMin ?? minMax[0], minMax[1]];
             },
           },
         }
@@ -457,6 +505,7 @@ export const getUPlotOptions = (
     })),
   ],
   hooks: {
+    draw: [exemplarLayer.draw],
     setSeries: [
       (u, seriesIdx, opts: Parameters<uPlot["setSeries"]>[1]) => {
         if (opts.focus === undefined) {

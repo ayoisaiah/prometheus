@@ -219,43 +219,6 @@ const QueryPanel: FC<PanelProps> = ({ idx, metricNames }) => {
             </Group>
 
             <Group gap="lg">
-              {/* <Button
-                variant="subtle"
-                color="gray.9"
-                size="xs"
-                leftSection={
-                  panel.visualizer.showExemplars ? (
-                    <IconCheckbox
-                      style={{
-                        width: "1.5em",
-                        height: "1.5em",
-                        marginRight: -1,
-                      }}
-                    />
-                  ) : (
-                    <IconSquare
-                      style={{
-                        width: "1.3em",
-                        height: "1.3em",
-                      }}
-                    />
-                  )
-                }
-                onClick={() =>
-                  dispatch(
-                    setVisualizer({
-                      idx,
-                      visualizer: {
-                        ...panel.visualizer,
-                        showExemplars: !panel.visualizer.showExemplars,
-                      },
-                    })
-                  )
-                }
-              >
-                Show exemplars
-              </Button> */}
-
               <SegmentedControl
                 onChange={(value) =>
                   dispatch(
@@ -325,6 +288,23 @@ const QueryPanel: FC<PanelProps> = ({ idx, metricNames }) => {
                           visualizer: {
                             ...panel.visualizer,
                             yAxisMin: event.currentTarget.checked ? 0 : null,
+                          },
+                        })
+                      )
+                    }
+                  />
+                  <Checkbox
+                    mt="sm"
+                    size="xs"
+                    checked={panel.visualizer.showExemplars}
+                    label="Show exemplars"
+                    onChange={(event) =>
+                      dispatch(
+                        setVisualizer({
+                          idx,
+                          visualizer: {
+                            ...panel.visualizer,
+                            showExemplars: event.currentTarget.checked,
                           },
                         })
                       )

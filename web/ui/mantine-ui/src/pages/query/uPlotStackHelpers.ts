@@ -39,7 +39,13 @@ function stack(
   };
 }
 
-export function setStackedOpts(opts: uPlot.Options, data: uPlot.AlignedData) {
+// Configures the options for a stacked chart. exemplarMax is the highest
+// exemplar value to include in the Y axis range, or null if there is none.
+export function setStackedOpts(
+  opts: uPlot.Options,
+  data: uPlot.AlignedData,
+  exemplarMax: number | null = null,
+) {
   const stacked = stack(data, (_i) => false);
   opts.bands = stacked.bands;
 
@@ -80,6 +86,10 @@ export function setStackedOpts(opts: uPlot.Options, data: uPlot.AlignedData) {
   opts.scales = opts.scales || {};
   opts.scales.y = {
     range: (_u, _min, max) => {
+      // Extend the Y axis to include exemplars, which are not stacked.
+      if (exemplarMax !== null) {
+        max = max === null ? exemplarMax : Math.max(max, exemplarMax);
+      }
       const minMax = uPlot.rangeNum(0, max, 0.1, true);
       return [0, minMax[1]];
     },
